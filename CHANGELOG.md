@@ -1,5 +1,11 @@
 # Changelog 
 
+## 1.4.1
+
+* Extended support to python 3.14
+* Removed the python 3.5, 3.6 and 3.7 classifiers
+* Documented `Cert.export()` in the usage examples
+
 ## 1.4.0
 
 * Extended support to python 3.13

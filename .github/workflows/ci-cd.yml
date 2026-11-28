@@ -3,10 +3,12 @@ name: CI/CD
 on:
   push:
     branches: [ master, develop, "dev/*" ]
-    tags:
-      - '*'
   pull_request:
     branches: [ master, develop ]
+  # (Re-)publish an existing release: "Run workflow" with the release tag
+  # (e.g. 1.4.2) selected as the ref. The full test suite runs on that tag
+  # before Build and Publish.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -110,18 +112,59 @@ jobs:
       run: |
         mypy {cert_chain_resolver,tests}
 
-  Build:
+  release-please:
+    # Keeps a release PR open on master; merging it makes this job create the
+    # tag + GitHub release, which runs Build and Publish below. Publishing
+    # stays in this workflow because the PyPI trusted publisher is bound to
+    # ci-cd.yml and tags created by this job don't trigger other workflows.
+    #
+    # - Versions come from Conventional Commits on master (feat:, fix:, ...);
+    #   don't edit __version__ or push release tags by hand.
+    # - Needs Settings > Actions > General > "Allow GitHub Actions to create
+    #   and approve pull requests".
+    # - Release PRs show no checks (GITHUB_TOKEN doesn't trigger workflows);
+    #   the merge commit is tested before anything is released.
     if: |
        github.repository == 'rkoopmans/python-certificate-chain-resolver' &&
-       startsWith(github.ref, 'refs/tags') &&
-       github.event_name == 'push'
-    timeout-minutes: 10
+       github.event_name == 'push' &&
+       github.ref == 'refs/heads/master'
     needs: [Test, Test-python-27, mypy]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-please
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+    - uses: googleapis/release-please-action@v4
+      id: release
+      with:
+        config-file: release-please-config.json
+        manifest-file: .release-please-manifest.json
+
+  Build:
+    # Runs for a release that release-please created in this run, or for a
+    # manual "Run workflow" on a release tag (see workflow_dispatch above).
+    # release-please is skipped on workflow_dispatch, hence !cancelled/!failure.
+    if: |
+       github.repository == 'rkoopmans/python-certificate-chain-resolver' &&
+       !cancelled() && !failure() &&
+       (needs.release-please.outputs.release_created == 'true' ||
+        (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag'))
+    timeout-minutes: 10
+    needs: [Test, Test-python-27, mypy, release-please]
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
     steps:
     - uses: actions/checkout@v4
       with:
-        fetch-depth: 0
+        ref: ${{ env.RELEASE_TAG }}
         persist-credentials: false
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -131,14 +174,20 @@ jobs:
       run: |
         pip install -r requirements.txt
         pip install build
-    - name: Check if properly tagged
+    - name: Verify release tag
       run: |
-        PACKAGE_VERSION="$(python -c 'from cert_chain_resolver import __version__;print(__version__)')";
-        CURRENT_TAG="${GITHUB_REF#refs/*/}";
-        if  [[ "${PACKAGE_VERSION}" != "${CURRENT_TAG}" ]]; then
-          >&2 echo "Tag mismatch. Version in __init__.py does not match tagged commit"
-          >&2 echo "Skipping deploy"
-          exit 1;
+        # Only publish the exact commit the test jobs in this run validated.
+        # release-please tags the merged release PR, which can differ from
+        # this run's commit if that PR's own run failed or is still running.
+        TAG_SHA="$(git rev-parse HEAD)"
+        if [[ "${TAG_SHA}" != "${GITHUB_SHA}" ]]; then
+          echo "::error::Tag ${RELEASE_TAG} points at ${TAG_SHA}, but this run tested ${GITHUB_SHA}. Not publishing. The GitHub release exists without a PyPI upload: use 'Run workflow' on tag ${RELEASE_TAG} to test and publish it."
+          exit 1
+        fi
+        PACKAGE_VERSION="$(python -c 'from cert_chain_resolver import __version__;print(__version__)')"
+        if [[ "${PACKAGE_VERSION}" != "${RELEASE_TAG}" ]]; then
+          echo "::error::__version__ (${PACKAGE_VERSION}) does not match tag ${RELEASE_TAG}. The GitHub release exists but nothing was published to PyPI; fix the version and publish by hand."
+          exit 1
         fi
     - name: Build package (sdist & wheel)
       run: |
@@ -162,6 +211,9 @@ jobs:
     # Trusted Publishing (OIDC): no API token. The PyPI publisher is bound to
     # this workflow file (ci-cd.yml) and the "pypi" environment, so keep both
     # names in sync with the settings on pypi.org.
+    # Explicit result check: a skipped release-please (workflow_dispatch)
+    # would otherwise skip this job even though Build succeeded.
+    if: needs.Build.result == 'success' && !cancelled()
     timeout-minutes: 10
     needs: [Build]
     runs-on: ubuntu-latest
