@@ -8,6 +8,9 @@ on:
   pull_request:
     branches: [ master, develop ]
 
+permissions:
+  contents: read
+
 jobs:
   Test-python-27:
     runs-on: ubuntu-latest
@@ -107,7 +110,7 @@ jobs:
       run: |
         mypy {cert_chain_resolver,tests}
 
-  Publish:
+  Build:
     if: |
        github.repository == 'rkoopmans/python-certificate-chain-resolver' &&
        startsWith(github.ref, 'refs/tags') &&
@@ -116,18 +119,18 @@ jobs:
     needs: [Test, Test-python-27, mypy]
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
       with:
         fetch-depth: 0
         persist-credentials: false
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: "3.12"
     - name: Install dependencies
       run: |
         pip install -r requirements.txt
-        pip install build wheel
+        pip install build
     - name: Check if properly tagged
       run: |
         PACKAGE_VERSION="$(python -c 'from cert_chain_resolver import __version__;print(__version__)')";
@@ -148,10 +151,35 @@ jobs:
       run: |
         python -m venv wheel_env
         ./wheel_env/bin/pip install dist/cert_chain_resolver-*.whl
-    - name: Publish package to PyPI
+    - name: Upload distributions
+      uses: actions/upload-artifact@v4
+      with:
+        name: dist
+        path: dist/
+        if-no-files-found: error
+
+  Publish:
+    # Trusted Publishing (OIDC): no API token. The PyPI publisher is bound to
+    # this workflow file (ci-cd.yml) and the "pypi" environment, so keep both
+    # names in sync with the settings on pypi.org.
+    timeout-minutes: 10
+    needs: [Build]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/cert_chain_resolver
+    permissions:
+      id-token: write  # mint the OIDC token for PyPI and sign PEP 740 attestations
+    steps:
+    - name: Download distributions
+      uses: actions/download-artifact@v4
+      with:
+        name: dist
+        path: dist/
+    - name: Publish package to PyPI (with provenance attestations)
       uses: pypa/gh-action-pypi-publish@release/v1
       with:
-        user: __token__
-        password: ${{ secrets.PYPI_ACCESS_TOKEN }}
-        packages_dir: dist/
-        print_hash: true
+        print-hash: true
+        # Let a re-run finish a partially uploaded release instead of failing
+        # on the files PyPI already has.
+        skip-existing: true
