@@ -1,0 +1,21 @@
+# https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # Only propose versions that have been public for 14 days, so a
+    # compromised or broken release has time to be noticed and yanked first.
+    cooldown:
+      default-days: 14
+    # Bump the SHA pins (and their "# vX.Y.Z" comments) in one PR.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    # "ci:" commits are hidden from release-please, so action bumps
+    # don't trigger a PyPI release on their own.
+    commit-message:
+      prefix: "ci"
+      include: "scope"
