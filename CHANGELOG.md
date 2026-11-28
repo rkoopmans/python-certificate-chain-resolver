@@ -1,5 +1,22 @@
 # Changelog 
 
+## [1.4.2](https://github.com/rkoopmans/python-certificate-chain-resolver/compare/1.4.1...1.4.2) (2026-11-28)
+
+
+### Features
+
+* publish to PyPI with provenance via trusted publishing ([ce06a7c](https://github.com/rkoopmans/python-certificate-chain-resolver/commit/ce06a7cc57e6ae96169a295a5f408ce23ae54f5d))
+
+
+### Bug Fixes
+
+* type annotations ([139356c](https://github.com/rkoopmans/python-certificate-chain-resolver/commit/139356cd91d3cbb4c70f134541aa1acc94f0f34b))
+
+
+### Continuous Integration
+
+* automate releases with release-please ([8efa1f6](https://github.com/rkoopmans/python-certificate-chain-resolver/commit/8efa1f6907f5b3cf2fb514439d5370a0922a4c09))
+
 ## 1.4.1
 
 * Extended support to python 3.14
