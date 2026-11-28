@@ -145,13 +145,13 @@ def test_display_flag_is_properly_formatted(capsys):
 
     expected = unicode(
         """== Certificate #1 ==
-Subject:            CN=github.com,O=GitHub\\, Inc.,L=San Francisco,ST=California,C=US
-Issuer:             CN=DigiCert SHA2 High Assurance Server CA,OU=www.digicert.com,O=DigiCert Inc,C=US
-NotBefore:          2020-05-05T00:00:00{tz}
-NotAfter:           2022-05-10T12:00:00{tz}
-Serial:             7101927171473588541993819712332065657
-Sha256Fingeprint:   b6b9a6af3e866cbe0e6a307e7dda173b372b2d3ac3f06af15f97718773848008
-CAIssuerLoc:        http://cacerts.digicert.com/DigiCertSHA2HighAssuranceServerCA.crt
+Subject:            CN=github.com
+Issuer:             CN=Sectigo Public Server Authentication CA DV E36,O=Sectigo Limited,C=GB
+NotBefore:          2026-10-30T00:00:00{tz}
+NotAfter:           2027-01-27T23:59:59{tz}
+Serial:             82564662525475317624684868510143141931
+Sha256Fingeprint:   7dc4d85cf1e310971225bc9a9257679043a243d70a3cc2a91cc5d389892c2776
+CAIssuerLoc:        http://crt.sectigo.com/SectigoPublicServerAuthenticationCADVE36.crt
 Is root:            False
 Is CA:              False
 Domains:
@@ -161,17 +161,30 @@ Domains:
     www.github.com
 
 == Certificate #2 ==
-Subject:            CN=DigiCert SHA2 High Assurance Server CA,OU=www.digicert.com,O=DigiCert Inc,C=US
-Issuer:             CN=DigiCert High Assurance EV Root CA,OU=www.digicert.com,O=DigiCert Inc,C=US
-NotBefore:          2013-10-22T12:00:00{tz}
-NotAfter:           2028-10-22T12:00:00{tz}
-Serial:             6489877074546166222510380951761917343
-Sha256Fingeprint:   19400be5b7a31fb733917700789d2f0a2471c0c9d506c0e504c06c16d7cb17c0
-
+Subject:            CN=Sectigo Public Server Authentication CA DV E36,O=Sectigo Limited,C=GB
+Issuer:             CN=Sectigo Public Server Authentication Root E46,O=Sectigo Limited,C=GB
+NotBefore:          2021-03-22T00:00:00{tz}
+NotAfter:           2036-03-21T23:59:59{tz}
+Serial:             72943210222487927412882101581299817434
+Sha256Fingeprint:   873f0ba80e3ac222656dfd04158cc15c2927d42d5d05f01dee4a47eb43a916df
+CAIssuerLoc:        http://crt.sectigo.com/SectigoPublicServerAuthenticationRootE46.p7c
 Is root:            False
 Is CA:              True
 Domains:
-  Common name:      DigiCert SHA2 High Assurance Server CA
+  Common name:      Sectigo Public Server Authentication CA DV E36
+
+== Certificate #3 ==
+Subject:            CN=Sectigo Public Server Authentication Root E46,O=Sectigo Limited,C=GB
+Issuer:             CN=Sectigo Public Server Authentication Root E46,O=Sectigo Limited,C=GB
+NotBefore:          2021-03-22T00:00:00{tz}
+NotAfter:           2046-03-21T23:59:59{tz}
+Serial:             88989738453351742415770396670917916916
+Sha256Fingeprint:   c90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c5383
+
+Is root:            True
+Is CA:              True
+Domains:
+  Common name:      Sectigo Public Server Authentication Root E46
 
 """
     ).format(tz="+00:00" if CRYPTOGRAPHY_MAJOR > 42 else "")
@@ -179,8 +192,15 @@ Domains:
     assert expected == captured
 
 
-def test_display_flag_includes_warning_when_root_was_requested_but_not_found(capsys):
+def test_display_flag_includes_warning_when_root_was_requested_but_not_found(
+    capsys, monkeypatch, mocker
+):
     bundle = BUNDLE_FIXTURES[0]
+    # Serve the intermediate, but make the root's CA issuer location unreachable
+    monkeypatch.setattr(
+        "cert_chain_resolver.resolver._download",
+        mocker.Mock(side_effect=[bundle[1]["cert_pem"], None]),
+    )
     cli(file_bytes=bundle[0]["cert_pem"], show_details=True, include_root=True)
     captured = unicode(capsys.readouterr().err)
     assert captured == "WARNING: Root certificate was requested, but not found!\n"
