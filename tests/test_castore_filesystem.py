@@ -6,15 +6,31 @@ from cert_chain_resolver.exceptions import (
 from cert_chain_resolver.models import Cert
 from cert_chain_resolver.castore.file_system import FileSystemStore, eligible_paths
 from tests.fixtures import BUNDLE_FIXTURES, certfixture_to_id
+import os
 import tempfile
 import pytest
 
 
+@pytest.fixture(scope="module")
+def fixture_roots_bundle():
+    """A PEM bundle of every fixture's root certificate.
+
+    Looking roots up here instead of in the system CA bundle keeps the test
+    independent of which roots the host OS ships (roots get added and retired
+    over time, e.g. Mozilla removing DigiCert High Assurance EV Root CA).
+    """
+    with tempfile.NamedTemporaryFile(suffix=".pem", delete=False) as f:
+        for bundle in BUNDLE_FIXTURES:
+            f.write(bundle[-1]["cert_pem"])
+    yield f.name
+    os.remove(f.name)
+
+
 @pytest.mark.parametrize("bundle", BUNDLE_FIXTURES, ids=certfixture_to_id)
-def test_find_root(bundle):
+def test_find_root(bundle, fixture_roots_bundle):
     intermediate, root = bundle[-2], bundle[-1]
 
-    assert FileSystemStore().find_issuer(
+    assert FileSystemStore(fixture_roots_bundle).find_issuer(
         Cert.load(intermediate["cert_pem"])
     ) == Cert.load(root["cert_pem"])
 
