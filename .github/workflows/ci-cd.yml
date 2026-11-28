@@ -31,7 +31,9 @@ jobs:
         path: coverage-db
 
   Test:
-    runs-on: ubuntu-latest
+    # Pinned: actions/setup-python has no Python 3.8/3.9 builds for
+    # ubuntu-latest (26.04). Revisit when 3.8/3.9 support is dropped.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
