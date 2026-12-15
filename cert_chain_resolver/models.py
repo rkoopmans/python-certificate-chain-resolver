@@ -1,9 +1,9 @@
-from cert_chain_resolver.exceptions import MissingCertProperty
+from cert_chain_resolver.exceptions import CrossSignSelectionError, MissingCertProperty
 from cert_chain_resolver.utils import load_ascii_to_x509, load_bytes_to_x509
 from cryptography import x509
 from cryptography.x509.oid import ExtensionOID, AuthorityInformationAccessOID, NameOID
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from cryptography.hazmat.primitives.asymmetric.ec import ECDSA, EllipticCurvePublicKey
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
@@ -11,6 +11,7 @@ from cryptography.exceptions import InvalidSignature
 
 
 import binascii
+import re
 
 
 try:
@@ -25,6 +26,9 @@ try:
     unicode  # type: ignore
 except NameError:
     unicode = str
+
+
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 
 
 class Cert:
@@ -45,8 +49,12 @@ class Cert:
 
     def __repr__(self):
         # type: () -> str
+        try:
+            common_name = self.common_name
+        except MissingCertProperty:  # e.g. roots named only by O and OU
+            common_name = ""
         return '<Cert common_name="{0}" subject="{1}" issuer="{2}">'.format(
-            self.common_name, self.subject, self.issuer
+            common_name, self.subject, self.issuer
         )
 
     def __eq__(self, other):
@@ -216,6 +224,59 @@ class Cert:
 
         return False
 
+    def is_directly_issued_by(self, other):
+        # type: (Cert) -> bool
+        """Like :py:meth:`is_issued_by`, but the issuer name must match too.
+
+        A signature that can't be checked counts as "not issued by".
+        """
+        return self._x509.issuer == other._x509.subject and self._is_signed_by(other)
+
+    def _is_signed_by(self, other):
+        # type: (Cert) -> bool
+        """Whether ``other``'s key made this cert's signature. Never raises.
+
+        Tries cryptography's own check first where it exists (40+), which covers
+        RSA-PSS, Ed25519 and DSA, then :py:meth:`is_issued_by`. The first also
+        fails when equal names are encoded differently, which some CAs do.
+        """
+        verify = getattr(self._x509, "verify_directly_issued_by", None)
+        if verify is not None:
+            try:
+                verify(other._x509)
+                return True
+            except Exception:
+                pass
+        try:
+            return self.is_issued_by(other)
+        except Exception:
+            return False
+
+    def is_cross_sign_of(self, other):
+        # type: (Cert) -> bool
+        """Whether this is another version of ``other``: same subject and key, signed by another CA."""
+        return (
+            not self.is_root
+            and self.fingerprint != other.fingerprint
+            and self._x509.subject == other._x509.subject
+            and self._public_key_bytes() == other._public_key_bytes()
+        )
+
+    def matches(self, match):
+        # type: (str) -> bool
+        """Whether ``match`` is this cert's SHA-256 fingerprint (colons allowed), or
+        part of its :py:attr:`issuer` name (case-insensitive)"""
+        fingerprint = match.replace(":", "").lower()
+        if _SHA256_HEX.match(fingerprint):
+            return self.fingerprint == fingerprint
+        return match.lower() in self.issuer.lower()
+
+    def _public_key_bytes(self):
+        # type: () -> bytes
+        return self._x509.public_key().public_bytes(
+            Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+        )
+
     def export(self, encoding=Encoding.PEM):
         # type: (Encoding) -> str
         """Export the :py:class:`cryptography.x509.Certificate` object" as text
@@ -258,6 +319,7 @@ class CertificateChain:
         self._fingerprints = (
             set() if not chain else {x509_obj.fingerprint for x509_obj in chain}
         )
+        self._cross_signs = []  # type: List[Cert]
 
     def __iter__(self):
         # type: () -> Iterator[Cert]
@@ -312,3 +374,29 @@ class CertificateChain:
             # if CA bit is not set on the last certificate, reverse the chain
             chain._chain.reverse()
         return chain
+
+    @property
+    def cross_signs(self):
+        # type: () -> List[Cert]
+        """Cross-signed versions of chain certs that the CA published next to them, in chain order"""
+        return list(self._cross_signs)
+
+    def add_cross_sign(self, cert):
+        # type: (Cert) -> None
+        if cert not in self._cross_signs:
+            self._cross_signs.append(cert)
+
+    def select_cross_sign(self, match):
+        # type: (str) -> Cert
+        """Pick one of :py:attr:`cross_signs` with :py:meth:`Cert.matches`.
+
+        Raises:
+            ValueError: ``match`` is empty or only whitespace.
+            CrossSignSelectionError: ``match`` fits none of the cross-signs, or several.
+        """
+        if not match.strip():
+            raise ValueError("match must not be empty")
+        hits = [c for c in self._cross_signs if c.matches(match)]
+        if len(hits) != 1:
+            raise CrossSignSelectionError(self.cross_signs, match)
+        return hits[0]

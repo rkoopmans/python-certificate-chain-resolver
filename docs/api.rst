@@ -72,6 +72,37 @@ Not all CA intermediates provide a web traversable path to the root certificate.
        print(cert)
 
 
+Using a cross-signed root
+-------------------------
+
+Some CAs publish their root in several versions: the self-signed root, plus copies signed by older roots for clients that don't trust the new root yet. The resolver picks the issuer whose name and signature match the certificate below it, preferring the self-signed one, and keeps the other versions as ``chain.cross_signs``.
+
+.. code-block:: python
+
+   import certifi
+   from cert_chain_resolver.api import resolve, resolve_via_cross_sign, FileSystemStore
+   from cert_chain_resolver.exceptions import CrossSignSelectionError
+
+   with open('cert.pem', 'rb') as f:
+       chain = resolve(f.read())
+
+   for cs in chain.cross_signs:
+       print(cs.subject, cs.issuer, cs.not_valid_after, cs.fingerprint)
+
+   try:
+       # Part of the issuer name, or the cross-sign's SHA-256 fingerprint
+       cross_sign = chain.select_cross_sign("USERTrust")
+   except CrossSignSelectionError as e:
+       print("Choose from:", [c.issuer for c in e.candidates])
+   else:
+       # A new chain: the certs below the one the cross-sign replaces, the
+       # cross-sign, then its issuers, from its issuer URL or the store
+       store = FileSystemStore(certifi.where())
+       chain = resolve_via_cross_sign(chain, cross_sign, root_ca_store=store)
+       for cert in chain:
+           print(cert.export())
+
+
 Handling Errors
 ===============
 

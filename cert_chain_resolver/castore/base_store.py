@@ -24,7 +24,7 @@ class CAStore:
         """
         certs = self.find_issuer_candidates(cert)
         try:
-            return next(ca for ca in certs if cert.is_issued_by(ca))
+            return next(ca for ca in certs if cert._is_signed_by(ca))
         except StopIteration:
             raise RootCertificateNotFound(
                 "Cant find root cert in {}".format(self.__class__.__name__)
