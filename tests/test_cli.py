@@ -9,6 +9,7 @@ from cert_chain_resolver.castore.file_system import FileSystemStore
 from tests._utils import CRYPTOGRAPHY_MAJOR
 from .fixtures import BUNDLE_FIXTURES, certfixture_to_id
 from ._certgen import ListStore, make_cert, make_key, pem, serve_downloads, text
+from cert_chain_resolver.exceptions import CertificateChainResolverError
 from cert_chain_resolver.models import Cert
 from cert_chain_resolver.utils import load_bytes_to_x509_all
 from cryptography import x509
@@ -251,7 +252,7 @@ def test_display_flag_includes_warning_when_root_was_requested_but_not_found(
 def test_main_handles_different_file_input(mocker, file_name, expected_content):
     args = mocker.Mock(
         info=True,
-        include_root=False,
+        include_root=True,
         cross_sign_issuer=None,
         ca_bundle_path="/test/path",
         file_name="test.pem",
@@ -284,10 +285,30 @@ def test_main_handles_different_file_input(mocker, file_name, expected_content):
     assert mock_cli.call_args == mocker.call(
         file_bytes=expected_content,
         show_details=True,
-        include_root=False,
-        root_ca_store=mocker.ANY,
+        include_root=True,
+        root_ca_store=fs_store.return_value,
         cross_sign_match=None,
     )
+
+
+def test_main_needs_a_ca_bundle_only_with_include_root(monkeypatch, capsys, tmpdir):
+    root = make_cert("Root", make_key())
+    cert_file = tmpdir.join("root.pem")
+    cert_file.write_binary(pem(root))
+    missing = str(tmpdir.join("missing.pem"))
+
+    monkeypatch.setattr(
+        "sys.argv", ["script_name", "--ca-bundle-path", missing, str(cert_file)]
+    )
+    main()
+    assert capsys.readouterr().out == Cert(root).export()
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["script_name", "--include-root", "--ca-bundle-path", missing, str(cert_file)],
+    )
+    with pytest.raises(CertificateChainResolverError):
+        main()
 
 
 def test_main_no_args_tty_shows_help_and_exits(mocker):

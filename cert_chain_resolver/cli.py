@@ -221,7 +221,10 @@ def main():
         "cross_sign_match": args.cross_sign_issuer,
     }
 
-    cli_args["root_ca_store"] = FileSystemStore(args.ca_bundle_path)
+    # The store only supplies the root, so don't load it otherwise.
+    cli_args["root_ca_store"] = (
+        FileSystemStore(args.ca_bundle_path) if args.include_root else None
+    )
 
     if args.file_name == "-":
         source = None
