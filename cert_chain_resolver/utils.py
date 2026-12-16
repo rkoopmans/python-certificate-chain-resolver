@@ -3,7 +3,7 @@ from cryptography.hazmat.primitives.serialization import pkcs7
 from cert_chain_resolver.exceptions import ImproperlyFormattedCert
 
 try:
-    from typing import TYPE_CHECKING
+    from typing import List, TYPE_CHECKING
 
     if TYPE_CHECKING:  # pragma: no cover
         from cert_chain_resolver.models import Cert
@@ -39,3 +39,18 @@ def load_bytes_to_x509(bytes_input):
         return load_ascii_to_x509(bytes_input)
     except UnicodeDecodeError:
         return load_der_to_x509(bytes_input)
+
+
+def load_bytes_to_x509_all(bytes_input):
+    # type: (bytes) -> List[x509.Certificate]
+    """Like :py:func:`load_bytes_to_x509`, but returns every certificate in a PKCS7 bundle"""
+    try:
+        first_line = bytes_input.decode("ascii").splitlines()[0]
+    except UnicodeDecodeError:
+        try:
+            return [x509.load_der_x509_certificate(bytes_input)]
+        except ValueError:
+            return list(pkcs7.load_der_pkcs7_certificates(bytes_input))
+    if first_line == "-----BEGIN PKCS7-----":
+        return list(pkcs7.load_pem_pkcs7_certificates(bytes_input))
+    return [load_ascii_to_x509(bytes_input)]

@@ -48,6 +48,38 @@ The bundle gets written to stdout and the chain information to stderr.
  3. <Cert common_name="DigiCert High Assurance EV Root CA" subject="CN=DigiCert High Assurance EV Root CA,OU=www.digicert.com,O=DigiCert Inc,C=US" issuer="CN=DigiCert High Assurance EV Root CA,OU=www.digicert.com,O=DigiCert Inc,C=US">
 ```
 
+### Using a cross-signed root
+
+Some CAs publish their root in several versions: the self-signed root, plus copies signed by older roots ("cross-signs") for clients that don't trust the new root yet. When the CA offers them, the tool says so:
+
+```
+ $ cert_chain_resolver certificate.crt > bundle.crt
+ ...
+ Note: 3 cross-signs of CN=Sectigo Public Server Authentication Root R46,O=Sectigo Limited,C=GB are available. To use one in its place, pass --cross-sign-issuer; --info lists them.
+```
+
+`--cross-sign-issuer` puts the cross-sign whose issuer name contains the given text (case-insensitive), or whose SHA-256 fingerprint matches, in place of the certificate it is a version of (usually the root). The chain then continues from the cross-sign: through its issuer URL if it has one, otherwise, with `--include-root`, from the trust store:
+
+```
+ $ cert_chain_resolver --cross-sign-issuer USERTrust --include-root certificate.crt > bundle.crt
+ 1. <Cert common_name="www.example.com" ...>
+ 2. <Cert common_name="Sectigo Public Server Authentication CA DV R36" ...>
+ 3. <Cert common_name="Sectigo Public Server Authentication Root R46" ... issuer="CN=USERTrust RSA Certification Authority,...">
+ 4. <Cert common_name="USERTrust RSA Certification Authority" ...>
+```
+
+If the text matches no cross-sign or several, nothing is written to stdout and the tool exits with status 1:
+
+```
+ $ cert_chain_resolver --cross-sign-issuer RSA certificate.crt > bundle.crt
+ ERROR: "RSA" does not select exactly one cross-sign. Choose from:
+   CN=Sectigo Public Server Authentication Root R46,O=Sectigo Limited,C=GB, cross-signed by:
+     ce75580bc6796d3b3ea2c3e74259d0d403072408e960c77139c2fb5a3d9419e4  valid until 2028-12-31  CN=AAA Certificate Services,O=Comodo CA Limited,L=Salford,ST=Greater Manchester,C=GB
+     92f351bf3d54164dfa8dd8f9e1139d3150349786485d2b9eecd00e2971c1e6c5  valid until 2038-01-18  CN=USERTrust RSA Certification Authority,O=The USERTRUST Network,L=Jersey City,ST=New Jersey,C=US
+     481b043b61a2fc959d0e5a6546d5edf49a474a8408e51eaa198800fb9eb9875b  valid until 2038-01-18  CN=COMODO RSA Certification Authority,O=COMODO CA Limited,L=Salford,ST=Greater Manchester,C=GB
+ Pass part of an issuer name, or a fingerprint, to --cross-sign-issuer.
+```
+
 ## Python API
 
 Make sure to read the [documentation](https://certificate-resolver.readthedocs.io/en/latest/api.html) for more examples and options.

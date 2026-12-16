@@ -10,6 +10,10 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.padding import PKCS1v15
 from cryptography.exceptions import InvalidSignature
 from ._utils import make_utc_aware_if_cryptography_above_42
+from ._certgen import fps, make_cert, make_key, text
+from ._utils import CRYPTOGRAPHY_MAJOR
+from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
+from cert_chain_resolver.exceptions import CrossSignSelectionError
 
 
 
@@ -242,3 +246,144 @@ def test_is_issued_raises_when_no_signature_hash_algo(mock_x509, mock_cert):
     mock_x509.public_key = lambda: None
     with pytest.raises(MissingCertProperty):
         Cert(mock_x509).is_issued_by(mock_cert)
+
+
+def _org_only(name):
+    return x509.Name([x509.NameAttribute(NameOID.ORGANIZATION_NAME, text(name))])
+
+
+@pytest.fixture
+def pki():
+    """leaf <- I <- R (self-signed), plus R cross-signed by Alpha Root and by Beta Root."""
+    k, ki, ka = make_key(), make_key(), make_key()
+    root = Cert(make_cert("R", k))
+    inter = Cert(make_cert("I", ki, issuer="R", issuer_key=k))
+    leaf = Cert(make_cert("leaf", make_key(), issuer="I", issuer_key=ki, ca=False))
+    alpha_root = Cert(make_cert("Alpha Root", ka))
+    x_a = Cert(make_cert("R", k, issuer="Alpha Root", issuer_key=ka))
+    x_b = Cert(make_cert("R", k, issuer="Beta Root", issuer_key=make_key()))
+    chain = CertificateChain([leaf, inter, root])
+    chain.add_cross_sign(x_a)
+    chain.add_cross_sign(x_b)
+    return dict(
+        k=k,
+        ki=ki,
+        root=root,
+        inter=inter,
+        leaf=leaf,
+        alpha_root=alpha_root,
+        x_a=x_a,
+        x_b=x_b,
+        chain=chain,
+    )
+
+
+def test_is_cross_sign_of(pki):
+    assert pki["x_a"].is_cross_sign_of(pki["root"])
+    assert pki["x_a"].is_cross_sign_of(pki["x_b"])
+    assert not pki["root"].is_cross_sign_of(pki["x_a"])  # self-signed: the root itself
+    assert not pki["x_a"].is_cross_sign_of(pki["x_a"])
+    assert not pki["inter"].is_cross_sign_of(pki["root"])
+    other_key = Cert(
+        make_cert("R", make_key(), issuer="Alpha Root", issuer_key=make_key())
+    )
+    assert not other_key.is_cross_sign_of(pki["root"])
+
+
+def test_is_directly_issued_by_checks_name_and_signature(pki):
+    assert pki["inter"].is_directly_issued_by(pki["root"])
+    assert pki["inter"].is_directly_issued_by(pki["x_a"])
+    assert not pki["leaf"].is_directly_issued_by(pki["root"])
+    same_key_other_name = Cert(make_cert("Other", pki["k"]))
+    assert pki["inter"].is_issued_by(same_key_other_name)
+    assert not pki["inter"].is_directly_issued_by(same_key_other_name)
+
+
+def test_repr_of_cert_without_common_name():
+    assert 'common_name=""' in repr(Cert(make_cert(_org_only("Org"), make_key())))
+
+
+def test_matches_a_fingerprint(pki):
+    fp = pki["x_b"].fingerprint
+    colons = ":".join(fp.upper()[i : i + 2] for i in range(0, 64, 2))
+    assert pki["x_b"].matches(fp)
+    assert pki["x_b"].matches(colons)
+    assert not pki["x_a"].matches(fp)
+
+
+def test_matches_part_of_the_issuer_name(pki):
+    assert pki["x_a"].matches("alpha")
+    assert pki["x_a"].matches("CN=Alpha Root")
+    assert not pki["x_a"].matches("beta")
+    assert pki["inter"].matches("CN=R")
+    assert not pki["inter"].matches("CN=I")  # its subject, not its issuer
+    no_cn = Cert(
+        make_cert("R", make_key(), issuer=_org_only("NoCN Org"), issuer_key=make_key())
+    )
+    assert no_cn.matches("nocn org")
+
+
+def test_add_cross_sign_ignores_duplicates(pki):
+    pki["chain"].add_cross_sign(Cert(pki["x_a"]._x509))
+    assert fps(pki["chain"].cross_signs) == fps([pki["x_a"], pki["x_b"]])
+
+
+def test_select_cross_sign_by_part_of_issuer_name(pki):
+    assert pki["chain"].select_cross_sign("alpha") == pki["x_a"]
+
+
+def test_select_cross_sign_by_fingerprint(pki):
+    assert pki["chain"].select_cross_sign(pki["x_b"].fingerprint) == pki["x_b"]
+
+
+@pytest.mark.parametrize("match", ["Root", "Gamma"])
+def test_select_cross_sign_needs_exactly_one_match(pki, match):
+    with pytest.raises(CrossSignSelectionError) as e:
+        pki["chain"].select_cross_sign(match)
+    assert e.value.match == match
+    assert fps(e.value.candidates) == fps([pki["x_a"], pki["x_b"]])
+
+
+@pytest.mark.parametrize("match", ["", "   "])
+def test_select_cross_sign_rejects_blank_match(pki, match):
+    with pytest.raises(ValueError):
+        pki["chain"].select_cross_sign(match)
+
+
+@pytest.mark.skipif(CRYPTOGRAPHY_MAJOR < 41, reason="RSA-PSS needs cryptography 41+")
+def test_is_directly_issued_by_accepts_rsa_pss():
+    k = rsa.generate_private_key(65537, 2048)
+    root = Cert(make_cert("R", k))
+    pss = padding.PSS(padding.MGF1(hashes.SHA256()), 32)
+    child = Cert(make_cert("C", make_key(), issuer="R", issuer_key=k, rsa_padding=pss))
+    assert child.is_directly_issued_by(root)
+    assert not child.is_directly_issued_by(Cert(make_cert("R", make_key())))
+
+
+@pytest.mark.skipif(CRYPTOGRAPHY_MAJOR < 40, reason="Ed25519 needs cryptography 40+")
+def test_is_directly_issued_by_accepts_ed25519():
+    k = ed25519.Ed25519PrivateKey.generate()
+    root = Cert(make_cert("R", k, algorithm=None))
+    child = Cert(make_cert("C", make_key(), issuer="R", issuer_key=k, algorithm=None))
+    assert child.is_directly_issued_by(root)
+
+
+def _cn_encoded_as(value, asn1_type_name):
+    from cryptography.x509.name import _ASN1Type
+
+    asn1_type = getattr(_ASN1Type, asn1_type_name)
+    return x509.Name(
+        [x509.NameAttribute(NameOID.COMMON_NAME, text(value), _type=asn1_type)]
+    )
+
+
+def test_is_directly_issued_by_accepts_equal_names_encoded_differently():
+    """RFC 5280 says to encode them identically; not every CA does."""
+    k = make_key()
+    root = Cert(make_cert(_cn_encoded_as("R", "UTF8String"), k))
+    child = Cert(
+        make_cert(
+            "C", make_key(), issuer=_cn_encoded_as("R", "PrintableString"), issuer_key=k
+        )
+    )
+    assert child.is_directly_issued_by(root)
